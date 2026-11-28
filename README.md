@@ -1,5 +1,10 @@
 # Compliance Masker (Service 1: PII Masking & Security)
 
+Release page: https://github.com/tasleemkhan-code/compliance-masker/releases
+
+## Demo Video
+[Watch the Service 1 demo] Link : https://github.com/tasleemkhan-code/compliance-masker/releases/download/v1.0/service1-demo.mp4.mp4
+
 Detects PII, replaces it with stable tokens, stores the mapping server-side,
 and forces every outbound LLM/embedding call through one masked choke point.
 
