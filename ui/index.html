@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PII Masking Demo</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: Segoe UI, Arial, sans-serif; background: #f4f6f9; margin: 0; color: #1f2937; }
+    header { background: #0f172a; color: #fff; padding: 16px 28px; }
+    header h1 { margin: 0; font-size: 20px; }
+    header p { margin: 4px 0 0; font-size: 13px; color: #94a3b8; }
+    main { max-width: 1100px; margin: 20px auto; padding: 0 20px; }
+    .card { background: #fff; border-radius: 10px; padding: 16px; margin-bottom: 16px;
+            box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+    .card h3 { margin: 0 0 10px; font-size: 15px; }
+    textarea { width: 100%; min-height: 150px; padding: 10px; font-family: Consolas, monospace;
+               font-size: 13px; border: 1px solid #cbd5e1; border-radius: 8px; resize: vertical; }
+    .row { display: flex; gap: 10px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+    button { border: 0; padding: 9px 18px; border-radius: 8px; cursor: pointer; font-size: 14px; }
+    .primary { background: #2563eb; color: #fff; }
+    .primary:hover { background: #1d4ed8; }
+    .secondary { background: #e2e8f0; color: #1f2937; }
+    .secondary:hover { background: #cbd5e1; }
+    a { color: #2563eb; font-size: 14px; }
+    #status { font-size: 13px; color: #475569; }
+    #status.err { color: #dc2626; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+    pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: Consolas, monospace;
+          font-size: 13px; line-height: 1.6; background: #f8fafc; padding: 12px; border-radius: 8px;
+          min-height: 90px; border: 1px solid #e2e8f0; }
+    .tok  { background: #fde68a; color: #92400e; padding: 1px 4px; border-radius: 4px; font-weight: 600; }
+    .real { background: #bbf7d0; color: #166534; padding: 1px 4px; border-radius: 4px; font-weight: 600; }
+    .badge { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; margin-left: 8px; }
+    .b-red { background: #fee2e2; color: #991b1b; }
+    .b-green { background: #dcfce7; color: #166534; }
+    .hint { font-size: 12px; color: #64748b; margin: 0 0 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>PII Masking &amp; Security Service</h1>
+    <p>Service 1 demo: raw PII never leaves the server, the AI only sees tokens.</p>
+  </header>
+
+  <main>
+    <div class="card">
+      <h3>1. Document</h3>
+      <textarea id="t" placeholder="Paste a document here..."></textarea>
+      <div class="row">
+        <button class="primary" id="go" onclick="run()">Analyze</button>
+        <button class="secondary" onclick="loadSample()">Load sample</button>
+        <button class="secondary" onclick="clearAll()">Clear</button>
+        <a href="/dev/payloads" target="_blank">Dev payload viewer (raw JSON)</a>
+        <span id="status"></span>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h3>2. Masked text <span class="badge b-red">sent to AI</span></h3>
+        <p class="hint">Yellow tokens replace the real PII.</p>
+        <pre id="masked"></pre>
+      </div>
+      <div class="card">
+        <h3>3. Officer view <span class="badge b-green">rehydrated in browser</span></h3>
+        <p class="hint">Green values are restored from the server-side mapping at render time.</p>
+        <pre id="real"></pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>4. Exact request the AI server received</h3>
+      <p class="hint">Read from the dev payload viewer. It must contain tokens only, no raw PII.</p>
+      <pre id="payload"></pre>
+    </div>
+  </main>
+
+  <script>
+    const SAMPLE =
+`Investment Agreement for Jane Smith (SSN: 987-65-4321, Account #AC-99120). We guarantee Jane Smith an 18% annual return on investment without any market risk.
+
+Contact: jane.smith@example.com, phone (555) 123-4567. Address: 221 Baker Street, Austin, TX 78701. Jane Smith deposited $50,000 last year.
+
+The fund tracks the S&P 500 index. Past performance does not guarantee future results.`;
+
+    const $ = id => document.getElementById(id);
+    const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    const TOKEN = /\[[A-Z]+_\d+\]/g;
+
+    function setStatus(msg, isErr) {
+      $("status").textContent = msg;
+      $("status").className = isErr ? "err" : "";
+    }
+
+    function loadSample() { $("t").value = SAMPLE; setStatus(""); }
+
+    function clearAll() {
+      $("t").value = "";
+      ["masked", "real", "payload"].forEach(id => ($(id).innerHTML = ""));
+      setStatus("");
+    }
+
+    async function run() {
+      const text = $("t").value.trim();
+      if (!text) { setStatus("Please paste a document first (or click Load sample).", true); return; }
+
+      $("go").disabled = true;
+      setStatus("Analyzing...");
+      try {
+        const r = await fetch("/documents", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+        if (!r.ok) throw new Error("Server error " + r.status);
+        const data = await r.json();
+
+        // 2. Masked view (tokens highlighted)
+        $("masked").innerHTML = esc(data.masked).replace(TOKEN, t => `<span class="tok">${t}</span>`);
+
+        // 3. Rehydration happens here in the browser, at render time only
+        const map = await fetch(`/documents/${data.id}/mapping`).then(x => x.json());
+        $("real").innerHTML = esc(data.masked).replace(TOKEN, t =>
+          map[t] ? `<span class="real">${esc(map[t])}</span>` : t
+        );
+
+        // 4. What the AI server actually received
+        try {
+          const pl = await fetch("/dev/payloads").then(x => {
+            if (!x.ok) throw new Error("payload viewer disabled");
+            return x.json();
+          });
+          const last = pl.at(-1);
+          $("payload").textContent = last
+            ? JSON.stringify(JSON.parse(last.body), null, 2)
+            : "No payload recorded.";
+        } catch {
+          $("payload").textContent = "Payload viewer is only available in development mode.";
+        }
+        setStatus("Done.");
+      } catch (e) {
+        setStatus("Error: " + e.message + ". Is the server running on port 3000?", true);
+      } finally {
+        $("go").disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>

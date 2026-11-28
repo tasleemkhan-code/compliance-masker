@@ -1,0 +1,4 @@
+node_modules
+masker.db
+*.db
+.env
